@@ -130,6 +130,23 @@ def _get_config() -> Optional[AppConfig]:
         db.close()
 
 
+def _sanitize_tools_for_provider(
+    tools: Optional[List[Dict[str, Any]]],
+) -> Optional[List[Dict[str, Any]]]:
+    """
+    toolhive.openai_tools_manifest() attaches a "_tool_metadata" key to each tool dict so
+    agent.py can map a tool_call back to its DB row after the LLM responds — but that key isn't
+    part of the OpenAI tools schema, and providers vary in how strictly they enforce that: OpenAI/
+    Azure silently ignore the extra property, Cerebras rejects it outright ("property
+    'tools.N._tool_metadata' is unsupported", a 400 on every tool-enabled request). Strip it from
+    the copy we actually send; agent.py reads it from its own separate tools_manifest reference,
+    not from what this module sends over the wire, so this is safe to drop unconditionally.
+    """
+    if not tools:
+        return tools
+    return [{k: v for k, v in tool.items() if k != "_tool_metadata"} for tool in tools]
+
+
 def _call_openai_chat(
     messages: List[Dict[str, str]],
     model: str,
@@ -138,6 +155,7 @@ def _call_openai_chat(
     tools: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Call OpenAI API directly for chat completion"""
+    tools = _sanitize_tools_for_provider(tools)
     client = openai.OpenAI(api_key=api_key)
     effective_temperature = temperature if _supports_custom_temperature(model) else None
     params = {
@@ -163,6 +181,7 @@ def _call_litellm_chat(
     litellm_metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Call LiteLLM proxy for chat completion (OpenAI-compatible API)"""
+    tools = _sanitize_tools_for_provider(tools)
     client = openai.OpenAI(api_key=api_key, base_url=f"{base_url.rstrip('/')}/v1")
     effective_temperature = temperature if _supports_custom_temperature(model) else None
     extra_body: Dict[str, Any] = {}
