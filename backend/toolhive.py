@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
@@ -6,6 +7,20 @@ from sqlalchemy.orm import Session
 from . import lakera
 from .database import get_db
 from .models import AppConfig, MCPToolCapabilities, Tool
+
+_INVALID_TOOL_NAME_CHARS = re.compile(r"[^a-zA-Z0-9_.-]")
+
+
+def _sanitize_tool_name(name: str) -> str:
+    """
+    OpenAI/Azure's function-calling API requires tool names to match
+    ^[a-zA-Z0-9_.-]+$, but MCP servers aren't bound by that constraint — e.g. a name with a
+    space or colon crashes every request with a 400 ("string does not match pattern") the moment
+    that tool is enabled, even though nothing about the *call* itself was invalid. Applied both
+    when building the outbound manifest and when matching an incoming tool_call back to the
+    MCP server's real (unsanitized) tool name, so the two stay consistent.
+    """
+    return _INVALID_TOOL_NAME_CHARS.sub("_", name or "")
 
 
 def _mcp_error_message(result: Dict[str, Any]) -> str:
@@ -106,7 +121,7 @@ def openai_tools_manifest(db: Session) -> List[Dict[str, Any]]:
                     {
                         "type": "function",
                         "function": {
-                            "name": mcp_tool.get("name", "unknown"),
+                            "name": _sanitize_tool_name(mcp_tool.get("name", "unknown")),
                             "description": mcp_tool.get("description", "")[:512],
                             "parameters": mcp_tool.get("inputSchema", {"type": "object", "properties": {}}),
                         },
@@ -126,7 +141,7 @@ def openai_tools_manifest(db: Session) -> List[Dict[str, Any]]:
                 {
                     "type": "function",
                     "function": {
-                        "name": tool.name,
+                        "name": _sanitize_tool_name(tool.name),
                         "description": tool.description or f"Tool: {tool.name}",
                         "parameters": {"type": "object", "properties": {}},
                     },
@@ -291,7 +306,7 @@ async def execute_mcp_tool(
                 # Look for the tool by name in the discovered tools (case-insensitive)
                 target_tool = None
                 for t in tools_list:
-                    if t.get("name", "").lower() == function_name.lower():
+                    if _sanitize_tool_name(t.get("name", "")).lower() == function_name.lower():
                         target_tool = t
                         break
 
@@ -439,7 +454,7 @@ async def execute_http_tool(tool: Dict[str, Any], args: Dict[str, Any], function
                 # Look for the tool by name in the discovered tools (case-insensitive)
                 target_tool = None
                 for t in tools_list:
-                    if t.get("name", "").lower() == function_name.lower():
+                    if _sanitize_tool_name(t.get("name", "")).lower() == function_name.lower():
                         target_tool = t
                         break
 
@@ -509,7 +524,7 @@ async def execute_http_tool(tool: Dict[str, Any], args: Dict[str, Any], function
                     # Look for the tool by name in the discovered tools (case-insensitive)
                     target_tool = None
                     for t in tools_list:
-                        if t.get("name", "").lower() == function_name.lower():
+                        if _sanitize_tool_name(t.get("name", "")).lower() == function_name.lower():
                             target_tool = t
                             break
 
